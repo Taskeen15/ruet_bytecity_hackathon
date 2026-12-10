@@ -22,8 +22,9 @@ Expected: HTTP 200 with `{"status":"ok"}`.
 
 ## Current progress
 
-Steps 1–6: HTTP skeleton, isolated session state, ledger bookkeeping, a
-structured rule evaluator, built-in/history facts, and a local English compiler.
+Steps 1–7: HTTP skeleton, isolated session state, ledger bookkeeping, a
+structured rule evaluator, built-in/history facts, a local English compiler,
+and concurrent/out-of-order delivery coordination.
 
 - `GET /health` returns the required health response.
 - `POST /decide` accepts JSON objects. Malformed JSON and non-object JSON return
@@ -56,15 +57,17 @@ structured rule evaluator, built-in/history facts, and a local English compiler.
   `COMPILATION_FAILED` and consumes the sequence. Failed updates keep the prior
   rules; failed starts create the night with its configured default and no rules.
   Duplicates replay the original success or failure without recompiling.
-- Out-of-order events still return HTTP 501 `NOT_IMPLEMENTED` without consuming
-  their sequence. This is a development placeholder; buffering and gap timeouts
-  come in the ordering step.
+- Out-of-order events wait in the session's pending queue and return their actual
+  decisions when processed. Missing events are skipped after the configured gap
+  deadline; late arrivals at skipped sequences return HTTP 409 `STALE_SEQ`.
+- Pending duplicates share processing and receive identical responses. A changed
+  pending payload returns `PAYLOAD_MISMATCH`. Invalid events never occupy slots.
 
 State currently lives in memory in one server process. Run one worker; restarting
-the server (including `--reload`) clears the nights. Full validation and event
-ordering come in later steps. The service is not ready for grading yet.
+the server (including `--reload`) clears the nights. Full validation remains for
+Step 8. The service is not ready for grading yet.
 
-Run the session, ledger, facts, compiler, and integration checks:
+Run the session, ledger, facts, compiler, and delivery integration checks:
 
 ```bash
 .venv/bin/python -m unittest discover -s tests -v
@@ -96,8 +99,40 @@ freeze, and funds checks. `evaluate_session_rules` calculates the facts referenc
 by enabled compiled rules and evaluates them. Tests connect this callback to the
 compiled Night 0 rules and verify the expected HOLD, facts, and balance from actual
 recorded logins and SIM swaps. The API integration test sends all seven Night 0
-events in sequence order and checks their supplied expected responses; only the
-unscored explanation wording is allowed to differ.
+events and checks their supplied expected responses, including the actual 4-before-3
+delivery wave; only the unscored explanation wording is allowed to differ.
+
+### Delivery ordering and concurrency
+
+`coordinator.py` owns each session's queue and gap timer. The HTTP handler awaits
+the shared result of its event, leaving the event loop free to receive predecessors
+and requests from other nights. Queue changes, rule updates, and ledger changes
+run synchronously between await points in one server process, so checking and
+changing balances cannot interleave. Do not run multiple workers with this
+in-memory implementation.
+
+- Events process in `seq` order, independently per session. Rules and facts are
+  resolved at processing time, so buffered payments see preceding rule updates,
+  credits, logins, and other state changes.
+- A higher sequence waiting on a gap starts a monotonic deadline based on its
+  arrival at this service, using `config.gap_timeout_ms` (1500 ms in the grader).
+  Neither `ts` nor `received_at` controls this delivery timer.
+- New arrivals and duplicates never extend the deadline. At expiry, skip the
+  missing prefix up to the smallest buffered sequence and resume processing.
+  Already-waiting events retain their original deadlines across further gaps;
+  a long missing run does not cause one full timeout per missing number. Skipped
+  slots have no money or history effect and cannot be filled later.
+- Processed duplicates replay their original status and body, including 422
+  compilation failures. Pending duplicates share a future. Payload comparison
+  ignores object key order but distinguishes JSON types, such as `true` versus `1`.
+- Cancelling one waiting HTTP request does not cancel its shared future. Timers
+  still process queued events if every waiter disconnects; a later retry retrieves
+  the cached answer.
+
+The tests cover Night 0's out-of-order wave, 30 reversed concurrent withdrawals,
+internal transfers, hourly hold capacity, missing runs with a real 1500 ms timer,
+stale arrivals, pending mismatches, invalid predecessor correction, rule updates
+ahead of queued payments, independent sessions, and cancelled requests.
 
 ### English rule compiler
 
@@ -193,6 +228,6 @@ Examples (all named rules match and continue unless marked stop):
 
 This is our selected interpretation, not an additional rule stated in the PDFs.
 
-Next: Step 7, concurrent delivery, out-of-order buffering, and missing-event timeouts.
+Next: Step 8, full request/schema validation and exact error responses.
 
 The PDFs and practice JSON in this repository are the challenge references.

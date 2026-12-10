@@ -6,8 +6,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from sessions import SessionStore, validate_start
-from ledger import process_event
-from facts import evaluate_session_rules
+from coordinator import Coordinator
 
 
 app = FastAPI(title="Night Watch")
@@ -50,5 +49,7 @@ async def decide(request: Request):
         return JSONResponse(status_code=400, content={"error": "UNKNOWN_SESSION"})
 
     state = store.sessions[event["session_id"]]
-    status, body = process_event(state, event, rule_evaluator=evaluate_session_rules)
+    if state.coordinator is None:
+        state.coordinator = Coordinator(state)
+    status, body = await state.coordinator.submit(event)
     return JSONResponse(status_code=status, content=body)

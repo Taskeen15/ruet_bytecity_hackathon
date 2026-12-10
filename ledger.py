@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
-from sessions import Hold, Session, ack
+from sessions import Hold, Session, ack, same_payload
 from compiler import CompilationError, compile_ruleset
 
 
@@ -168,27 +168,33 @@ def apply_verdict(state: Session, event: dict) -> dict:
     return ack()
 
 
+def validate_event(state: Session, event: dict) -> str | None:
+    """Validate before buffering so a bad delivery never occupies its slot."""
+    supported = CREDITS | DEBITS | {"ANALYST_VERDICT", "RULES_UPDATE"} | OBSERVATIONS.keys()
+    if event["type"] not in supported:
+        return "UNKNOWN_TYPE"
+    if event["type"] == "RULES_UPDATE":
+        return ("MISSING_FIELD" if event.get("rules") is None
+                else "INVALID_FIELD" if not isinstance(event["rules"], dict) else None)
+    return (validate_observation(event) if event["type"] in OBSERVATIONS
+            else validate_ledger_event(state, event))
+
+
 def process_event(state: Session, event: dict, outcome: RuleOutcome | None = None,
                   rule_evaluator: Callable | None = None) -> tuple[int, dict]:
     """Process an in-order ledger event atomically in the single async worker.
 
-    There are no await points between checking a balance and updating it. Full
-    buffering and gap handling will replace the sequence guard in the ordering step.
+    There are no await points between checking a balance and updating it. The
+    HTTP coordinator calls this function only when the event's turn arrives.
     """
     seq = event["seq"]
     if seq in state.payloads:
-        if state.payloads[seq] != event:
+        if not same_payload(state.payloads[seq], event):
             return 409, {"error": "PAYLOAD_MISMATCH"}
         return deepcopy(state.responses[seq])
-    supported = CREDITS | DEBITS | {"ANALYST_VERDICT", "RULES_UPDATE"} | OBSERVATIONS.keys()
-    if event["type"] not in supported:
-        return 501, {"error": "NOT_IMPLEMENTED"}
-    if event["type"] == "RULES_UPDATE":
-        error = ("MISSING_FIELD" if event.get("rules") is None
-                 else "INVALID_FIELD" if not isinstance(event["rules"], dict) else None)
-    else:
-        error = (validate_observation(event) if event["type"] in OBSERVATIONS
-                 else validate_ledger_event(state, event))
+    if seq < state.next_seq:
+        return 409, {"error": "STALE_SEQ"}
+    error = validate_event(state, event)
     if error:
         return 400, {"error": error}
     if seq != state.next_seq:

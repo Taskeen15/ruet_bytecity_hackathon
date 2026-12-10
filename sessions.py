@@ -3,6 +3,7 @@
 from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any
+import json
 
 from compiler import CompilationError, compile_ruleset
 
@@ -14,6 +15,11 @@ def ack() -> dict[str, Any]:
         "matched_rules": [],
         "actions": [],
     }
+
+
+def same_payload(left: dict, right: dict) -> bool:
+    """Object key order is irrelevant, but JSON types are significant."""
+    return json.dumps(left, sort_keys=True, ensure_ascii=False) == json.dumps(right, sort_keys=True, ensure_ascii=False)
 
 
 @dataclass
@@ -40,6 +46,7 @@ class Session:
     payloads: dict[int, dict[str, Any]] = field(default_factory=dict)
     responses: dict[int, tuple[int, dict[str, Any]]] = field(default_factory=dict)
     pending: dict[int, Any] = field(default_factory=dict)
+    coordinator: Any = None
     next_seq: int = 2
     open_holds: dict[int, Hold] = field(default_factory=dict)
     frozen_accounts: set[str] = field(default_factory=set)
@@ -55,12 +62,12 @@ class SessionStore:
         """Create state once, or replay the original start without resetting it.
 
         This synchronous operation has no await points, so initialization cannot
-        interleave within the single server process. Event coordination comes later.
+        interleave within the single server process. Later events use its coordinator.
         """
         session_id = event["session_id"]
         if session_id in self.sessions:
             state = self.sessions[session_id]
-            if event != state.payloads[1]:
+            if not same_payload(event, state.payloads[1]):
                 return 409, {"error": "PAYLOAD_MISMATCH"}
             return deepcopy(state.responses[1])
 
