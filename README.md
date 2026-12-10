@@ -22,14 +22,32 @@ Expected: HTTP 200 with `{"status":"ok"}`.
 
 ## Current progress
 
-Step 1: HTTP skeleton only.
+Steps 1–2: HTTP skeleton and isolated session state.
 
 - `GET /health` returns the required health response.
 - `POST /decide` accepts JSON objects. Malformed JSON and non-object JSON return
   HTTP 400 with `{"error":"MALFORMED_JSON"}`.
-- Valid objects currently return HTTP 501 with `{"error":"NOT_IMPLEMENTED"}`.
-  This is a development placeholder, not a valid contest decision.
+- `SESSION_START` initializes the night's accounts and opening balances, stores
+  its English rules, and returns the standard `ACK`. An identical start is replayed
+  without resetting state; a changed start at the same sequence returns HTTP 409
+  `PAYLOAD_MISMATCH`.
+- Each session has its own history, response cache, pending events, holds, freezes,
+  confirmed fraudulent recipients, and hourly hold counters.
+- Other events for unknown sessions return HTTP 400 `UNKNOWN_SESSION`.
+- Other events for known sessions still return HTTP 501 `NOT_IMPLEMENTED` without
+  changing state. This is a development placeholder, not a contest decision.
 
-Next: session state and event handling. The service is not ready for grading yet.
+State currently lives in memory in one server process. Run one worker; restarting
+the server (including `--reload`) clears the nights. Rules are stored but not yet
+compiled or evaluated. Full validation, event ordering, and banking logic come in
+later steps. The service is not ready for grading yet.
+
+Run the session checks:
+
+```bash
+.venv/bin/python -m unittest discover -s tests -v
+```
+
+Next: Step 3, the ledger and money effects.
 
 The PDFs and practice JSON in this repository are the challenge references.
