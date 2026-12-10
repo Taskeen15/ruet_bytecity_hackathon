@@ -107,6 +107,25 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await post(event), (501, {"error": "NOT_IMPLEMENTED"}))
         self.assertEqual(app.state.session_store.sessions["S-014"].next_seq, 2)
 
+    async def test_credit_endpoint_replays_without_double_credit(self):
+        await post(self.start)
+        event = deepcopy(self.start)
+        event.update(type="SALARY_CREDIT", seq=2, account_id="A-113", amount=5000,
+                     customer={"id": "C-113"}, source="Employer")
+        del event["config"]
+        first = await post(event)
+        self.assertEqual(first[0], 200)
+        self.assertEqual(first[1]["balance_after"], 85000)
+        self.assertEqual(await post(event), first)
+        self.assertEqual(app.state.session_store.sessions["S-014"].accounts["A-113"].balance, 85000)
+
+    async def test_client_cannot_supply_a_rule_decision(self):
+        await post(self.start)
+        event = json.loads(PRACTICE.read_text())["deliveries"][5]["event"]
+        event.update(seq=2, decision="APPROVE")
+        self.assertEqual(await post(event), (501, {"error": "NOT_IMPLEMENTED"}))
+        self.assertEqual(app.state.session_store.sessions["S-014"].accounts["A-113"].balance, 80000)
+
 
 if __name__ == "__main__":
     unittest.main()

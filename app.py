@@ -1,4 +1,4 @@
-"""Night Watch HTTP entry point. Banking logic will be added next."""
+"""Night Watch HTTP entry point for sessions and ledger event processing."""
 
 import json
 
@@ -6,6 +6,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from sessions import SessionStore, validate_start
+from ledger import process_event
 
 
 app = FastAPI(title="Night Watch")
@@ -47,5 +48,5 @@ async def decide(request: Request):
     if event["session_id"] not in store.sessions:
         return JSONResponse(status_code=400, content={"error": "UNKNOWN_SESSION"})
 
-    # Later steps will process events against the initialized session.
-    return JSONResponse(status_code=501, content={"error": "NOT_IMPLEMENTED"})
+    status, body = process_event(store.sessions[event["session_id"]], event)
+    return JSONResponse(status_code=status, content=body)

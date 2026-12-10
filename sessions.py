@@ -21,6 +21,13 @@ class Account:
 
 
 @dataclass
+class Hold:
+    account_id: str
+    amount: int
+    recipient_id: str | None = None
+
+
+@dataclass
 class Session:
     config: dict[str, Any]
     accounts: dict[str, Account]
@@ -31,7 +38,7 @@ class Session:
     responses: dict[int, tuple[int, dict[str, Any]]] = field(default_factory=dict)
     pending: dict[int, Any] = field(default_factory=dict)
     next_seq: int = 2
-    open_holds: dict[int, Any] = field(default_factory=dict)
+    open_holds: dict[int, Hold] = field(default_factory=dict)
     frozen_accounts: set[str] = field(default_factory=set)
     confirmed_fraud_payees: set[str] = field(default_factory=set)
     holds_by_hour: dict[str, int] = field(default_factory=dict)

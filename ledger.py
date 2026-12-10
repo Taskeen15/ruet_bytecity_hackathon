@@ -1,0 +1,166 @@
+"""Money effects for validated events, processed one at a time in sequence order.
+
+Rule outcomes are supplied internally by the future rule engine, never by clients.
+Until then, a debit that needs rules remains unprocessed and returns HTTP 501.
+"""
+
+from copy import deepcopy
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+
+from sessions import Hold, Session, ack
+
+
+CREDITS = {"SALARY_CREDIT", "REMITTANCE_IN"}
+DEBITS = {"TRANSFER", "MFS_CASHOUT", "CARD_TXN", "BILL_PAY"}
+DHAKA = timezone(timedelta(hours=6))
+
+
+@dataclass
+class RuleOutcome:
+    decision: str
+    reason_codes: list[str] = field(default_factory=lambda: ["NONE"])
+    matched_rules: list[str] = field(default_factory=list)
+    facts: dict = field(default_factory=dict)
+    # True if any matched DECLINE rule requests a freeze.
+    freeze: bool = False
+    explanation: str = "Decision supplied by the rule engine."
+
+
+def validate_ledger_event(state: Session, event: dict) -> str | None:
+    """Validate fields needed for safe bookkeeping; full schemas come later."""
+    if event["type"] == "ANALYST_VERDICT":
+        if event.get("ref_seq") is None or event.get("verdict") is None:
+            return "MISSING_FIELD"
+        if (type(event["ref_seq"]) is not int or event["ref_seq"] < 1
+                or event["verdict"] not in ("FRAUD", "LEGIT")):
+            return "INVALID_FIELD"
+        return None
+
+    if any(event.get(key) is None for key in ("account_id", "amount")):
+        return "MISSING_FIELD"
+    if (not isinstance(event["account_id"], str)
+            or type(event["amount"]) is not int or event["amount"] <= 0):
+        return "INVALID_FIELD"
+    if event["account_id"] not in state.accounts:
+        return "UNKNOWN_ACCOUNT"
+    try:
+        datetime.strptime(event["ts"], "%Y-%m-%dT%H:%M:%S%z")
+    except (ValueError, TypeError):
+        return "INVALID_FIELD"
+    if event["type"] == "TRANSFER":
+        if event.get("rail") is None or event.get("counterparty") is None:
+            return "MISSING_FIELD"
+        if event["rail"] not in ("NPSB", "BEFTN", "RTGS", "INTERNAL"):
+            return "INVALID_FIELD"
+        payee = event["counterparty"]
+        if not isinstance(payee, dict):
+            return "INVALID_FIELD"
+        if payee.get("account_id") is None:
+            return "MISSING_FIELD"
+        if not isinstance(payee["account_id"], str):
+            return "INVALID_FIELD"
+        if event["rail"] == "INTERNAL" and payee["account_id"] not in state.accounts:
+            return "UNKNOWN_ACCOUNT"
+    return None
+
+
+def money_response(state, event, decision, reasons, explanation):
+    return {
+        "decision": decision, "reason_codes": reasons,
+        "matched_rules": [], "actions": [],
+        "balance_after": state.accounts[event["account_id"]].balance,
+        "explanation": explanation,
+    }
+
+
+def apply_money(state: Session, event: dict, outcome: RuleOutcome | None) -> dict | None:
+    account_id, amount = event["account_id"], event["amount"]
+    account = state.accounts[account_id]
+    if event["type"] in CREDITS:
+        account.balance += amount
+        return money_response(state, event, "APPROVE", ["NONE"], "Incoming money credited.")
+    if account_id in state.frozen_accounts:
+        return money_response(state, event, "DECLINE", ["ACCOUNT_FROZEN"], "Source account is frozen.")
+    if account.balance < amount:
+        return money_response(state, event, "DECLINE", ["INSUFFICIENT_FUNDS"], "Insufficient available balance.")
+    if outcome is None:
+        return None
+    if outcome.decision not in ("APPROVE", "HOLD", "DECLINE"):
+        raise ValueError("Invalid internal rule decision")
+
+    decision = outcome.decision
+    reasons = list(outcome.reason_codes)
+    explanation = outcome.explanation
+    hour = datetime.fromisoformat(event["ts"]).astimezone(DHAKA).strftime("%Y-%m-%dT%H")
+    if decision == "HOLD":
+        used = state.holds_by_hour.get(hour, 0)
+        if used >= state.config["hold_capacity_per_hour"]:
+            decision, reasons = "APPROVE", ["HOLD_CAPACITY_EXCEEDED"]
+            explanation += " Analyst capacity exhausted; payment approved."
+        else:
+            state.holds_by_hour[hour] = used + 1
+
+    recipient = (event["counterparty"]["account_id"]
+                 if event["type"] == "TRANSFER" and event["rail"] == "INTERNAL" else None)
+    actions = []
+    if decision == "DECLINE" and outcome.freeze:
+        state.frozen_accounts.add(account_id)
+        actions = [{"type": "FREEZE", "account_id": account_id}]
+    if decision in ("APPROVE", "HOLD"):
+        account.balance -= amount
+        if decision == "HOLD":
+            state.open_holds[event["seq"]] = Hold(account_id, amount, recipient)
+        elif recipient is not None:
+            state.accounts[recipient].balance += amount
+
+    body = money_response(state, event, decision, reasons, explanation)
+    body.update(matched_rules=list(outcome.matched_rules), actions=actions, facts=deepcopy(outcome.facts))
+    return body
+
+
+def apply_verdict(state: Session, event: dict) -> dict:
+    ref = event["ref_seq"]
+    original = state.payloads.get(ref)
+    # Unprocessed references have no effect, including future references.
+    if original is not None and ref < event["seq"]:
+        hold = state.open_holds.pop(ref, None)
+        if hold is not None:
+            if event["verdict"] == "FRAUD":
+                state.accounts[hold.account_id].balance += hold.amount
+            elif hold.recipient_id is not None:
+                state.accounts[hold.recipient_id].balance += hold.amount
+        if event["verdict"] == "FRAUD" and original["type"] == "TRANSFER":
+            state.confirmed_fraud_payees.add(original["counterparty"]["account_id"])
+    return ack()
+
+
+def process_event(state: Session, event: dict, outcome: RuleOutcome | None = None) -> tuple[int, dict]:
+    """Process an in-order ledger event atomically in the single async worker.
+
+    There are no await points between checking a balance and updating it. Full
+    buffering and gap handling will replace the sequence guard in the ordering step.
+    """
+    seq = event["seq"]
+    if seq in state.payloads:
+        if state.payloads[seq] != event:
+            return 409, {"error": "PAYLOAD_MISMATCH"}
+        return deepcopy(state.responses[seq])
+    supported = CREDITS | DEBITS | {"ANALYST_VERDICT"}
+    if event["type"] not in supported:
+        return 501, {"error": "NOT_IMPLEMENTED"}
+    error = validate_ledger_event(state, event)
+    if error:
+        return 400, {"error": error}
+    if seq != state.next_seq:
+        return 501, {"error": "NOT_IMPLEMENTED"}
+
+    body = (apply_verdict(state, event) if event["type"] == "ANALYST_VERDICT"
+            else apply_money(state, event, outcome))
+    if body is None:
+        return 501, {"error": "NOT_IMPLEMENTED"}
+    state.history.append(deepcopy(event))
+    state.payloads[seq] = deepcopy(event)
+    state.responses[seq] = (200, deepcopy(body))
+    state.next_seq += 1
+    return 200, body
