@@ -7,6 +7,7 @@ Until then, a debit that needs rules remains unprocessed and returns HTTP 501.
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from typing import Callable
 
 from sessions import Hold, Session, ack
 
@@ -74,7 +75,8 @@ def money_response(state, event, decision, reasons, explanation):
     }
 
 
-def apply_money(state: Session, event: dict, outcome: RuleOutcome | None) -> dict | None:
+def apply_money(state: Session, event: dict, outcome: RuleOutcome | None,
+                rule_evaluator: Callable | None = None) -> dict | None:
     account_id, amount = event["account_id"], event["amount"]
     account = state.accounts[account_id]
     if event["type"] in CREDITS:
@@ -84,6 +86,8 @@ def apply_money(state: Session, event: dict, outcome: RuleOutcome | None) -> dic
         return money_response(state, event, "DECLINE", ["ACCOUNT_FROZEN"], "Source account is frozen.")
     if account.balance < amount:
         return money_response(state, event, "DECLINE", ["INSUFFICIENT_FUNDS"], "Insufficient available balance.")
+    if outcome is None and rule_evaluator is not None:
+        outcome = rule_evaluator(state, event)
     if outcome is None:
         return None
     if outcome.decision not in ("APPROVE", "HOLD", "DECLINE"):
@@ -135,7 +139,8 @@ def apply_verdict(state: Session, event: dict) -> dict:
     return ack()
 
 
-def process_event(state: Session, event: dict, outcome: RuleOutcome | None = None) -> tuple[int, dict]:
+def process_event(state: Session, event: dict, outcome: RuleOutcome | None = None,
+                  rule_evaluator: Callable | None = None) -> tuple[int, dict]:
     """Process an in-order ledger event atomically in the single async worker.
 
     There are no await points between checking a balance and updating it. Full
@@ -156,7 +161,7 @@ def process_event(state: Session, event: dict, outcome: RuleOutcome | None = Non
         return 501, {"error": "NOT_IMPLEMENTED"}
 
     body = (apply_verdict(state, event) if event["type"] == "ANALYST_VERDICT"
-            else apply_money(state, event, outcome))
+            else apply_money(state, event, outcome, rule_evaluator))
     if body is None:
         return 501, {"error": "NOT_IMPLEMENTED"}
     state.history.append(deepcopy(event))

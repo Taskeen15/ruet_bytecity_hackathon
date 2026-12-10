@@ -22,7 +22,8 @@ Expected: HTTP 200 with `{"status":"ok"}`.
 
 ## Current progress
 
-Steps 1–3: HTTP skeleton, isolated session state, and ledger bookkeeping.
+Steps 1–4: HTTP skeleton, isolated session state, ledger bookkeeping, and a
+structured rule evaluator.
 
 - `GET /health` returns the required health response.
 - `POST /decide` accepts JSON objects. Malformed JSON and non-object JSON return
@@ -38,7 +39,8 @@ Steps 1–3: HTTP skeleton, isolated session state, and ledger bookkeeping.
   including when the account is frozen.
 - In-order money-out events from frozen accounts or with insufficient funds return
   the documented system decline. Other money-out events still return HTTP 501
-  `NOT_IMPLEMENTED` until the rule engine is implemented; no money is moved.
+  `NOT_IMPLEMENTED` until the English compiler and feature calculations connect
+  the evaluator to the HTTP path; no money is moved.
 - The ledger can apply internal rule outcomes for approval, decline, hold, hourly
   capacity overflow, and freeze. Unit tests supply those outcomes directly; the
   public API never accepts a client-supplied decision.
@@ -54,10 +56,10 @@ Steps 1–3: HTTP skeleton, isolated session state, and ledger bookkeeping.
 
 State currently lives in memory in one server process. Run one worker; restarting
 the server (including `--reload`) clears the nights. Rules are stored but not yet
-compiled or evaluated. Full validation and event ordering come in later steps.
+compiled or evaluated through the public API. Full validation and event ordering come in later steps.
 The service is not ready for grading yet.
 
-Run the session and ledger checks:
+Run the session, ledger, and rule evaluator checks:
 
 ```bash
 .venv/bin/python -m unittest discover -s tests -v
@@ -75,6 +77,53 @@ Run the session and ledger checks:
 If the analyst instead says FRAUD, the sender returns to 80000 and the recipient
 stays at 1000. Resolving the hold does not restore that hour's analyst capacity.
 
-Next: Step 4, the structured rule evaluator.
+### Structured rule evaluator
+
+`rule_engine.py` evaluates internal compiled rules with `all`, `any`, `not`, and
+all ten published comparison operators. It applies priority/ID ordering, skips
+disabled rules, honors stop flags, and reports every known computed fact read by
+enabled rules (including rules after a stop). Event fields are resolved directly;
+built-in facts and history features are supplied separately until Step 5.
+
+The evaluator does not translate English and is not an extra public endpoint.
+The ledger accepts an internal evaluator callback, invoked only after the credit,
+freeze, and funds checks. Tests connect this callback to the compiled Night 0 rules
+and verify its expected HOLD, facts, and balance using supplied practice facts.
+
+### Our policy for multiple matching rules
+
+The PDFs leave outcome aggregation unspecified. Following the curator's direction
+to choose a policy, our implementation uses these deterministic conventions:
+
+1. Evaluate enabled rules by ascending priority, then rule ID in code-point order.
+   A matching stop rule is included and prevents later rules from being evaluated.
+2. Among the reached matching rules, choose the strongest decision:
+   **DECLINE > HOLD > APPROVE**. A later approval cannot undo an earlier decline
+   or hold. A stop flag ends evaluation; it does not erase earlier matches.
+3. Return every reached matched rule ID in evaluation order, including rules with
+   weaker decisions.
+4. Collect reasons from all reached matching rules, including weaker decisions.
+   Remove duplicates, preserving first occurrence. Remove `NONE` if any fraud
+   reason exists; return `["NONE"]` when there is no fraud reason.
+5. Use the ruleset default decision and reason only when no rule matches.
+6. Freeze only when the final decision is DECLINE and a reached matched DECLINE
+   rule requests a freeze. Unmatched, disabled, and unreached rules cannot freeze.
+7. Apply the existing bank pipeline afterward: a final HOLD can become APPROVE
+   when analyst capacity is exhausted. That system reason replaces rule reasons,
+   while matched rule IDs and facts remain intact.
+
+Examples (all named rules match and continue unless marked stop):
+
+| Rules in evaluation order | Combined decision | Explanation |
+| --- | --- | --- |
+| HOLD, then APPROVE | HOLD | Approval does not undo a hold |
+| DECLINE, then APPROVE + stop | DECLINE | Earlier decline remains effective |
+| APPROVE + stop, then DECLINE | APPROVE | The decline rule is never reached |
+| HOLD / CARD_TESTING, then DECLINE / ACCOUNT_TAKEOVER | DECLINE | Both reasons remain in that order |
+| Two HOLD rules with ACCOUNT_TAKEOVER | HOLD | Reason appears once; both IDs remain |
+
+This is our selected interpretation, not an additional rule stated in the PDFs.
+
+Next: Step 5, built-in facts and history feature calculations.
 
 The PDFs and practice JSON in this repository are the challenge references.
