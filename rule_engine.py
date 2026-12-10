@@ -1,4 +1,4 @@
-"""Evaluate compiled conditions; English parsing and history features come later."""
+"""Evaluate compiled conditions using supplied facts; English parsing comes later."""
 
 from copy import deepcopy
 from dataclasses import dataclass

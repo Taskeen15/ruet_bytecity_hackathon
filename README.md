@@ -22,8 +22,8 @@ Expected: HTTP 200 with `{"status":"ok"}`.
 
 ## Current progress
 
-Steps 1–4: HTTP skeleton, isolated session state, ledger bookkeeping, and a
-structured rule evaluator.
+Steps 1–5: HTTP skeleton, isolated session state, ledger bookkeeping, a
+structured rule evaluator, and built-in/history fact calculations.
 
 - `GET /health` returns the required health response.
 - `POST /decide` accepts JSON objects. Malformed JSON and non-object JSON return
@@ -39,8 +39,8 @@ structured rule evaluator.
   including when the account is frozen.
 - In-order money-out events from frozen accounts or with insufficient funds return
   the documented system decline. Other money-out events still return HTTP 501
-  `NOT_IMPLEMENTED` until the English compiler and feature calculations connect
-  the evaluator to the HTTP path; no money is moved.
+  `NOT_IMPLEMENTED` until the English compiler connects the evaluator to the HTTP
+  path; no money is moved.
 - The ledger can apply internal rule outcomes for approval, decline, hold, hourly
   capacity overflow, and freeze. Unit tests supply those outcomes directly; the
   public API never accepts a client-supplied decision.
@@ -50,7 +50,10 @@ structured rule evaluator.
   was originally approved or declined.
 - Processed ledger events are cached and replayed without changing money again.
   Changed payloads at a processed sequence return `PAYLOAD_MISMATCH`.
-- Unsupported events and out-of-order events return HTTP 501 `NOT_IMPLEMENTED`
+- In-order logins, SIM swaps, device changes, password resets, beneficiary adds,
+  and session ends return ACK and enter history once. Basic required-field/type
+  checks run before recording these events; full profile/schema checks come later.
+- Rules updates (pending English compilation) and out-of-order events return HTTP 501 `NOT_IMPLEMENTED`
   without consuming their sequence. This is a development placeholder; buffering
   and gap timeouts come in the ordering step.
 
@@ -83,12 +86,41 @@ stays at 1000. Resolving the hold does not restore that hour's analyst capacity.
 all ten published comparison operators. It applies priority/ID ordering, skips
 disabled rules, honors stop flags, and reports every known computed fact read by
 enabled rules (including rules after a stop). Event fields are resolved directly;
-built-in facts and history features are supplied separately until Step 5.
+`facts.py` supplies built-in facts and history features.
 
 The evaluator does not translate English and is not an extra public endpoint.
 The ledger accepts an internal evaluator callback, invoked only after the credit,
-freeze, and funds checks. Tests connect this callback to the compiled Night 0 rules
-and verify its expected HOLD, facts, and balance using supplied practice facts.
+freeze, and funds checks. `evaluate_session_rules` calculates the facts referenced
+by enabled compiled rules and evaluates them. Tests connect this callback to the
+compiled Night 0 rules and verify the expected HOLD, facts, and balance from actual
+recorded logins and SIM swaps. The test supplies the documented compiled update
+internally because English compilation is Step 6.
+
+### Facts and history features
+
+`facts.py` implements the published window aggregates and latest-event features,
+plus the eight built-in facts. Each feature explicitly defines its event types,
+shared key, window, filter, aggregation, and current-event inclusion.
+
+- Windows include both boundaries and use event `ts`, never `received_at` or the
+  server clock. Clock hours/calendar dates use Dhaka time; elapsed minutes round down.
+- Features read all processed history, including approved, held, and declined
+  events, regardless of when a rule first starts reading a feature. History is not
+  cleared on rule updates. Invalid events, duplicates, and pending events do not count.
+- Account, customer, device, card, and recipient keys follow each definition exactly.
+  Distinct values and key comparisons distinguish booleans, numbers, and strings.
+- Only explicitly inclusive features count the current event. Account balance is
+  captured before the payment or reservation changes it.
+- Empty counts/sums are zero; empty maxima, missing keys, and absent latest events
+  are null. A missing memo on the latest event never falls back to an older memo.
+- Undefined keywords/windows stay missing. The response includes known computed
+  facts read by all enabled rules, including rules after a stop; event fields and
+  facts used only by disabled rules are omitted.
+
+Example: at 23:20, failed logins at 22:40 and 23:03 produce
+`f.failed_logins_45m = 2`; a SIM swap at 23:05 produces
+`f.mins_since_sim_swap = 15`. These are calculated from history, even when the rule
+that reads them was introduced at 23:10.
 
 ### Our policy for multiple matching rules
 
@@ -124,6 +156,6 @@ Examples (all named rules match and continue unless marked stop):
 
 This is our selected interpretation, not an additional rule stated in the PDFs.
 
-Next: Step 5, built-in facts and history feature calculations.
+Next: Step 6, translating English rules into structured conditions without an LLM.
 
 The PDFs and practice JSON in this repository are the challenge references.

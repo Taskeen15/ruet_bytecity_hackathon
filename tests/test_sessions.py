@@ -98,14 +98,14 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await post(self.start), (400, {"error": "INVALID_FIELD"}))
         self.assertFalse(app.state.session_store.sessions)
 
-    async def test_unknown_session_and_unimplemented_event(self):
+    async def test_unknown_session_and_session_end(self):
         event = deepcopy(self.start)
         event.update(type="SESSION_END", seq=2)
         del event["config"]
         self.assertEqual(await post(event), (400, {"error": "UNKNOWN_SESSION"}))
         await post(self.start)
-        self.assertEqual(await post(event), (501, {"error": "NOT_IMPLEMENTED"}))
-        self.assertEqual(app.state.session_store.sessions["S-014"].next_seq, 2)
+        self.assertEqual(await post(event), (200, ack()))
+        self.assertEqual(app.state.session_store.sessions["S-014"].next_seq, 3)
 
     async def test_credit_endpoint_replays_without_double_credit(self):
         await post(self.start)
@@ -125,6 +125,26 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         event.update(seq=2, decision="APPROVE")
         self.assertEqual(await post(event), (501, {"error": "NOT_IMPLEMENTED"}))
         self.assertEqual(app.state.session_store.sessions["S-014"].accounts["A-113"].balance, 80000)
+
+    async def test_login_and_sim_swap_record_history_once(self):
+        deliveries = json.loads(PRACTICE.read_text())["deliveries"]
+        await post(self.start)
+        for delivery in deliveries[1:4]:
+            self.assertEqual(await post(delivery["event"]), (200, ack()))
+        self.assertEqual(await post(deliveries[1]["event"]), (200, ack()))
+        state = app.state.session_store.sessions["S-014"]
+        self.assertEqual([event["type"] for event in state.history],
+                         ["SESSION_START", "LOGIN", "LOGIN", "SIM_SWAP"])
+        self.assertEqual(state.next_seq, 5)
+
+    async def test_invalid_login_does_not_enter_history_or_consume_seq(self):
+        await post(self.start)
+        valid = json.loads(PRACTICE.read_text())["deliveries"][1]["event"]
+        invalid = deepcopy(valid)
+        invalid["success"] = "false"
+        self.assertEqual(await post(invalid), (400, {"error": "INVALID_FIELD"}))
+        self.assertEqual(len(app.state.session_store.sessions["S-014"].history), 1)
+        self.assertEqual(await post(valid), (200, ack()))
 
 
 if __name__ == "__main__":

@@ -14,6 +14,14 @@ from sessions import Hold, Session, ack
 
 CREDITS = {"SALARY_CREDIT", "REMITTANCE_IN"}
 DEBITS = {"TRANSFER", "MFS_CASHOUT", "CARD_TXN", "BILL_PAY"}
+OBSERVATIONS = {
+    "LOGIN": {"customer": dict, "device_id": str, "geo": str, "success": bool},
+    "SIM_SWAP": {"customer": dict},
+    "DEVICE_CHANGE": {"customer": dict, "old_device_id": str, "new_device_id": str},
+    "PASSWORD_RESET": {"customer": dict, "device_id": str, "method": str},
+    "BENEFICIARY_ADD": {"customer": dict, "beneficiary": dict},
+    "SESSION_END": {},
+}
 DHAKA = timezone(timedelta(hours=6))
 
 
@@ -63,6 +71,26 @@ def validate_ledger_event(state: Session, event: dict) -> str | None:
             return "INVALID_FIELD"
         if event["rail"] == "INTERNAL" and payee["account_id"] not in state.accounts:
             return "UNKNOWN_ACCOUNT"
+    return None
+
+
+def validate_observation(event: dict) -> str | None:
+    for key, expected_type in OBSERVATIONS[event["type"]].items():
+        if event.get(key) is None:
+            return "MISSING_FIELD"
+        if type(event[key]) is not expected_type:
+            return "INVALID_FIELD"
+    for block, fields in (("customer", ("id",)), ("beneficiary", ("account_id", "bank", "name"))):
+        if block in OBSERVATIONS[event["type"]]:
+            for key in fields:
+                if event[block].get(key) is None:
+                    return "MISSING_FIELD"
+                if not isinstance(event[block][key], str):
+                    return "INVALID_FIELD"
+    try:
+        datetime.strptime(event["ts"], "%Y-%m-%dT%H:%M:%S%z")
+    except (ValueError, TypeError):
+        return "INVALID_FIELD"
     return None
 
 
@@ -151,17 +179,22 @@ def process_event(state: Session, event: dict, outcome: RuleOutcome | None = Non
         if state.payloads[seq] != event:
             return 409, {"error": "PAYLOAD_MISMATCH"}
         return deepcopy(state.responses[seq])
-    supported = CREDITS | DEBITS | {"ANALYST_VERDICT"}
+    supported = CREDITS | DEBITS | {"ANALYST_VERDICT"} | OBSERVATIONS.keys()
     if event["type"] not in supported:
         return 501, {"error": "NOT_IMPLEMENTED"}
-    error = validate_ledger_event(state, event)
+    error = (validate_observation(event) if event["type"] in OBSERVATIONS
+             else validate_ledger_event(state, event))
     if error:
         return 400, {"error": error}
     if seq != state.next_seq:
         return 501, {"error": "NOT_IMPLEMENTED"}
 
-    body = (apply_verdict(state, event) if event["type"] == "ANALYST_VERDICT"
-            else apply_money(state, event, outcome, rule_evaluator))
+    if event["type"] in OBSERVATIONS:
+        body = ack()
+    elif event["type"] == "ANALYST_VERDICT":
+        body = apply_verdict(state, event)
+    else:
+        body = apply_money(state, event, outcome, rule_evaluator)
     if body is None:
         return 501, {"error": "NOT_IMPLEMENTED"}
     state.history.append(deepcopy(event))
