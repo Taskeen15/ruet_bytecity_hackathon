@@ -314,9 +314,12 @@ class ConditionParser:
                             [("is_missing", None)] if fact.startswith("f.out_new_sum_") else [])
                 if expected and filters == expected and "__unsupported_filter__" not in subject:
                     candidates.append(leaf(fact, *self.predicates[int(selected)]))
-            if len(candidates) != 1:
+            # The filter and outer threshold may be textually identical. If both
+            # interpretations yield the exact same leaf, there is no ambiguity.
+            unique = {json.dumps(candidate, sort_keys=True): candidate for candidate in candidates}
+            if len(unique) != 1:
                 raise CompilationError("Ambiguous comparisons in a feature description")
-            return candidates[0]
+            return next(iter(unique.values()))
         subject = re.sub(r"__p\d+__", "", text).strip()
         fact = fact_name(subject)
         if predicates:

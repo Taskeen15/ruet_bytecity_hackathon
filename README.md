@@ -22,9 +22,10 @@ Expected: HTTP 200 with `{"status":"ok"}`.
 
 ## Current progress
 
-Steps 1–8: HTTP skeleton, isolated session state, ledger bookkeeping, a
+Steps 1–9: HTTP skeleton, isolated session state, ledger bookkeeping, a
 structured rule evaluator, built-in/history facts, a local English compiler,
-concurrent/out-of-order delivery coordination, and full public request schemas.
+concurrent/out-of-order delivery coordination, full public request schemas,
+and local reliability verification over real HTTP.
 
 - `GET /health` returns the required health response.
 - `POST /decide` accepts JSON objects. Malformed JSON and non-object JSON return
@@ -64,8 +65,8 @@ concurrent/out-of-order delivery coordination, and full public request schemas.
   pending payload returns `PAYLOAD_MISMATCH`. Invalid events never occupy slots.
 
 State currently lives in memory in one server process. Run one worker; restarting
-the server (including `--reload`) clears the nights. Practice/reliability review
-and deployment remain. The handwritten compiler's wording coverage also remains
+the server (including `--reload`) clears the nights. Deployment remains.
+The handwritten compiler's wording coverage also remains
 a limitation; passing the practice night does not establish hidden-test coverage.
 
 Run the session, ledger, facts, compiler, and delivery integration checks:
@@ -271,6 +272,62 @@ Examples (all named rules match and continue unless marked stop):
 
 This is our selected interpretation, not an additional rule stated in the PDFs.
 
-Next: Step 9, final practice/reliability checks; then Step 10, deployment/submission.
+### Step 9: reproducible reliability checks
+
+Run the full unit/integration suite:
+
+```bash
+.venv/bin/python -m unittest discover -s tests -q
+```
+
+Run the real HTTP suite:
+
+```bash
+.venv/bin/python scripts/check_service.py
+```
+
+This starts a temporary one-worker Uvicorn process on an available local port,
+waits for health readiness, checks the service, then stops the process. It uses
+only the standard library plus the already-installed server dependencies. Every
+run uses fresh session IDs so cached answers from an earlier run cannot hide bugs.
+The command exits nonzero on an incorrect response or an 8-second timeout.
+
+To check an already-running local or deployed service instead:
+
+```bash
+.venv/bin/python scripts/check_service.py --base-url http://localhost:8000
+```
+
+The HTTP suite checks:
+
+- All supplied Night 0 response fields, the published 4-before-3 wave, required
+  payment explanations, and exact duplicate replay after the night ends.
+- Two concurrent nights with 30 internal payments each, shuffled deliveries and
+  duplicates, checking every sender balance and independently probing recipients
+  to verify that credits occurred exactly once.
+- Fraud release, legitimate capture, hourly hold capacity, confirmed fraudulent
+  recipients, freezes, incoming credits, and repeated analyst verdicts.
+- Real 1500 ms gaps, multiple missing slots, stale arrivals, payload mismatches,
+  malformed JSON, and corrected invalid input reusing its sequence.
+- 300 failed logins recorded before a new rule starts reading their history.
+
+Step 9 local result: **118 unit/integration tests and 413 real HTTP checks passed**.
+The latest HTTP run measured p95 **0.061 s** and maximum **1.504 s**; the maximum
+includes the intentional 1500 ms missing-event wait. These are local measurements,
+not deployment or 48-hour uptime guarantees.
+
+The compiler tests also render 100 generated nested conditions into English and
+compare 20 event/fact combinations for each against the original structured
+condition (2000 truth-table comparisons). This review found and fixed an erroneous
+422 when a feature's filter and threshold used the same comparison, such as small
+card payments of at most 100 Taka with a count threshold of at most 100. Equivalent
+parse candidates now collapse to one condition; genuinely different candidates
+still fail compilation. Regression tests cover both the 100 and 10000 cases.
+
+These checks cover the published practice case and our synthetic scenarios; they
+do not prove coverage of all hidden English wording or replace remote hosting
+checks. See the compiler and single-worker/in-memory limitations above.
+
+Next: Step 10, deployment and submission preparation.
 
 The PDFs and practice JSON in this repository are the challenge references.
