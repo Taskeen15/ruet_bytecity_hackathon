@@ -4,6 +4,8 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any
 
+from compiler import CompilationError, compile_ruleset
+
 
 def ack() -> dict[str, Any]:
     return {
@@ -31,8 +33,9 @@ class Hold:
 class Session:
     config: dict[str, Any]
     accounts: dict[str, Account]
-    # English rules are stored here; compilation comes in a later step.
+    # Keep the English source alongside the executable compiled rules.
     rules: dict[str, Any]
+    compiled_rules: dict[str, Any] | None = None
     history: list[dict[str, Any]] = field(default_factory=list)
     payloads: dict[int, dict[str, Any]] = field(default_factory=dict)
     responses: dict[int, tuple[int, dict[str, Any]]] = field(default_factory=dict)
@@ -62,7 +65,13 @@ class SessionStore:
             return deepcopy(state.responses[1])
 
         config = deepcopy(event["config"])
-        response = ack()
+        try:
+            compiled = compile_ruleset(config["rules"])
+            status, response = 200, ack()
+        except CompilationError:
+            compiled = {"version": config["rules"]["version"],
+                        "default": deepcopy(config["rules"]["default"]), "rules": []}
+            status, response = 422, {"error": "COMPILATION_FAILED"}
         state = Session(
             config=config,
             accounts={
@@ -70,12 +79,13 @@ class SessionStore:
                 for account in config["accounts"]
             },
             rules=deepcopy(config["rules"]),
+            compiled_rules=compiled,
             history=[deepcopy(event)],
             payloads={1: deepcopy(event)},
-            responses={1: (200, deepcopy(response))},
+            responses={1: (status, deepcopy(response))},
         )
         self.sessions[session_id] = state
-        return 200, response
+        return status, response
 
 
 def validate_start(event: dict[str, Any]) -> str | None:

@@ -215,8 +215,14 @@ def compute_facts(state: Session, event: dict, names) -> dict:
     return {name: context.get(name) for name in sorted(set(names)) if name in KNOWN_FACTS}
 
 
-def evaluate_session_rules(state: Session, event: dict, compiled_rules: dict):
+def evaluate_session_rules(state: Session, event: dict, compiled_rules: dict | None = None):
     """Ledger callback: calculate only facts referenced by enabled compiled rules."""
+    # Resolve live rules when processing, rather than when a request arrives.
+    # This also keeps future buffered events on the correct ruleset.
+    if compiled_rules is None:
+        compiled_rules = state.compiled_rules
+    if compiled_rules is None:
+        raise ValueError("Session rules are not initialized")
     names = set().union(*(referenced_facts(rule["when"]) for rule in compiled_rules["rules"]
                           if rule["enabled"]))
     return evaluate_rules(compiled_rules, event, compute_facts(state, event, names))

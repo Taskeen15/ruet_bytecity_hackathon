@@ -1,7 +1,7 @@
 """Money effects for validated events, processed one at a time in sequence order.
 
-Rule outcomes are supplied internally by the future rule engine, never by clients.
-Until then, a debit that needs rules remains unprocessed and returns HTTP 501.
+Rule outcomes are supplied internally by the rule evaluator, never by clients.
+Direct callers that supply no outcome/evaluator leave ordinary debits unprocessed.
 """
 
 from copy import deepcopy
@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable
 
 from sessions import Hold, Session, ack
+from compiler import CompilationError, compile_ruleset
 
 
 CREDITS = {"SALARY_CREDIT", "REMITTANCE_IN"}
@@ -179,17 +180,31 @@ def process_event(state: Session, event: dict, outcome: RuleOutcome | None = Non
         if state.payloads[seq] != event:
             return 409, {"error": "PAYLOAD_MISMATCH"}
         return deepcopy(state.responses[seq])
-    supported = CREDITS | DEBITS | {"ANALYST_VERDICT"} | OBSERVATIONS.keys()
+    supported = CREDITS | DEBITS | {"ANALYST_VERDICT", "RULES_UPDATE"} | OBSERVATIONS.keys()
     if event["type"] not in supported:
         return 501, {"error": "NOT_IMPLEMENTED"}
-    error = (validate_observation(event) if event["type"] in OBSERVATIONS
-             else validate_ledger_event(state, event))
+    if event["type"] == "RULES_UPDATE":
+        error = ("MISSING_FIELD" if event.get("rules") is None
+                 else "INVALID_FIELD" if not isinstance(event["rules"], dict) else None)
+    else:
+        error = (validate_observation(event) if event["type"] in OBSERVATIONS
+                 else validate_ledger_event(state, event))
     if error:
         return 400, {"error": error}
     if seq != state.next_seq:
         return 501, {"error": "NOT_IMPLEMENTED"}
 
-    if event["type"] in OBSERVATIONS:
+    status = 200
+    if event["type"] == "RULES_UPDATE":
+        try:
+            compiled = compile_ruleset(event["rules"])
+        except CompilationError:
+            status, body = 422, {"error": "COMPILATION_FAILED"}
+        else:
+            state.rules = deepcopy(event["rules"])
+            state.compiled_rules = compiled
+            body = ack()
+    elif event["type"] in OBSERVATIONS:
         body = ack()
     elif event["type"] == "ANALYST_VERDICT":
         body = apply_verdict(state, event)
@@ -199,6 +214,6 @@ def process_event(state: Session, event: dict, outcome: RuleOutcome | None = Non
         return 501, {"error": "NOT_IMPLEMENTED"}
     state.history.append(deepcopy(event))
     state.payloads[seq] = deepcopy(event)
-    state.responses[seq] = (200, deepcopy(body))
+    state.responses[seq] = (status, deepcopy(body))
     state.next_seq += 1
-    return 200, body
+    return status, body

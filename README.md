@@ -22,14 +22,14 @@ Expected: HTTP 200 with `{"status":"ok"}`.
 
 ## Current progress
 
-Steps 1–5: HTTP skeleton, isolated session state, ledger bookkeeping, a
-structured rule evaluator, and built-in/history fact calculations.
+Steps 1–6: HTTP skeleton, isolated session state, ledger bookkeeping, a
+structured rule evaluator, built-in/history facts, and a local English compiler.
 
 - `GET /health` returns the required health response.
 - `POST /decide` accepts JSON objects. Malformed JSON and non-object JSON return
   HTTP 400 with `{"error":"MALFORMED_JSON"}`.
 - `SESSION_START` initializes the night's accounts and opening balances, stores
-  its English rules, and returns the standard `ACK`. An identical start is replayed
+  and compiles its English rules, and returns the standard `ACK` on success. An identical start is replayed
   without resetting state; a changed start at the same sequence returns HTTP 409
   `PAYLOAD_MISMATCH`.
 - Each session has its own history, response cache, pending events, holds, freezes,
@@ -37,13 +37,11 @@ structured rule evaluator, and built-in/history fact calculations.
 - Other events for unknown sessions return HTTP 400 `UNKNOWN_SESSION`.
 - In-order salary credits and remittances update the balance and return `APPROVE`,
   including when the account is frozen.
-- In-order money-out events from frozen accounts or with insufficient funds return
-  the documented system decline. Other money-out events still return HTTP 501
-  `NOT_IMPLEMENTED` until the English compiler connects the evaluator to the HTTP
-  path; no money is moved.
+- In-order money-out events follow the full credit/freeze/funds/rules/capacity
+  pipeline. The public API calculates history facts, evaluates compiled rules,
+  and applies the resulting decision to the ledger.
 - The ledger can apply internal rule outcomes for approval, decline, hold, hourly
-  capacity overflow, and freeze. Unit tests supply those outcomes directly; the
-  public API never accepts a client-supplied decision.
+  capacity overflow, and freeze. The public API never accepts a client-supplied decision.
 - Analyst verdicts release fraudulent holds or capture legitimate holds. Internal
   recipients are credited on approval or capture, never while a hold is open.
   Fraud verdicts mark transfer recipients as confirmed fraud, even if the transfer
@@ -53,16 +51,20 @@ structured rule evaluator, and built-in/history fact calculations.
 - In-order logins, SIM swaps, device changes, password resets, beneficiary adds,
   and session ends return ACK and enter history once. Basic required-field/type
   checks run before recording these events; full profile/schema checks come later.
-- Rules updates (pending English compilation) and out-of-order events return HTTP 501 `NOT_IMPLEMENTED`
-  without consuming their sequence. This is a development placeholder; buffering
-  and gap timeouts come in the ordering step.
+- Successful in-order rule updates compile and replace the full live ruleset,
+  preserving history and earlier answers. Compilation failure returns HTTP 422
+  `COMPILATION_FAILED` and consumes the sequence. Failed updates keep the prior
+  rules; failed starts create the night with its configured default and no rules.
+  Duplicates replay the original success or failure without recompiling.
+- Out-of-order events still return HTTP 501 `NOT_IMPLEMENTED` without consuming
+  their sequence. This is a development placeholder; buffering and gap timeouts
+  come in the ordering step.
 
 State currently lives in memory in one server process. Run one worker; restarting
-the server (including `--reload`) clears the nights. Rules are stored but not yet
-compiled or evaluated through the public API. Full validation and event ordering come in later steps.
-The service is not ready for grading yet.
+the server (including `--reload`) clears the nights. Full validation and event
+ordering come in later steps. The service is not ready for grading yet.
 
-Run the session, ledger, and rule evaluator checks:
+Run the session, ledger, facts, compiler, and integration checks:
 
 ```bash
 .venv/bin/python -m unittest discover -s tests -v
@@ -88,13 +90,48 @@ disabled rules, honors stop flags, and reports every known computed fact read by
 enabled rules (including rules after a stop). Event fields are resolved directly;
 `facts.py` supplies built-in facts and history features.
 
-The evaluator does not translate English and is not an extra public endpoint.
+The evaluator receives structured rules from the compiler; it is not an extra public endpoint.
 The ledger accepts an internal evaluator callback, invoked only after the credit,
 freeze, and funds checks. `evaluate_session_rules` calculates the facts referenced
 by enabled compiled rules and evaluates them. Tests connect this callback to the
 compiled Night 0 rules and verify the expected HOLD, facts, and balance from actual
-recorded logins and SIM swaps. The test supplies the documented compiled update
-internally because English compilation is Step 6.
+recorded logins and SIM swaps. The API integration test sends all seven Night 0
+events in sequence order and checks their supplied expected responses; only the
+unscored explanation wording is allowed to differ.
+
+### English rule compiler
+
+`compiler.py` uses deterministic patterns and a recursive condition parser. No
+model, API key, network request, or additional dependency is involved.
+
+1. Protect double-quoted values so case, spacing, Bangla, escaped characters, and
+   words like "and" inside data remain intact.
+2. Extract the explicit decision, fraud reason, freeze instruction, and stop flag.
+3. Recognize comparisons, typed values, lists, missing values, and semantic fact
+   descriptions. Recognized undefined concepts/windows compile as missing facts.
+4. Parse nested `both`, `either`, `all`, `any`, negation, parentheses, and spoken
+   lists into structured conditions. Distinguish event-type lists and feature
+   filter comparisons from Boolean connectors.
+5. Install the completed ruleset atomically. Disabled rules are skipped completely.
+
+For example:
+
+```text
+If the amount is at least 50000 and the recipient is new,
+then decline it as an account takeover, freeze the account,
+and don't check any further rules.
+```
+
+compiles to `all(event.amount >= 50000, counterparty.is_new == true)`, with a
+DECLINE outcome, ACCOUNT_TAKEOVER reason, freeze enabled, and stop enabled.
+
+Coverage includes both Night 0 wordings, descriptions for every published feature
+and built-in fact, all operators, nested truth tables, lists, typed values, quoted
+text, rule replacement, duplicate replay, and failed compilation recovery.
+This is a handwritten parser, not a guarantee of understanding every possible
+English paraphrase. Unsupported or ambiguous syntax returns `COMPILATION_FAILED`
+instead of installing a partial rule. Novel hidden-test wording may require more
+patterns; 422 is supported recovery behavior, not an expected correct answer.
 
 ### Facts and history features
 
@@ -156,6 +193,6 @@ Examples (all named rules match and continue unless marked stop):
 
 This is our selected interpretation, not an additional rule stated in the PDFs.
 
-Next: Step 6, translating English rules into structured conditions without an LLM.
+Next: Step 7, concurrent delivery, out-of-order buffering, and missing-event timeouts.
 
 The PDFs and practice JSON in this repository are the challenge references.
