@@ -32,6 +32,10 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
         event = deepcopy(self.deliveries[5]["event"])
         ts = (datetime.fromisoformat(self.start["ts"]) + timedelta(seconds=seq)).isoformat()
         event.update(seq=seq, type=kind, amount=amount, ts=ts, received_at=ts)
+        if kind == "SALARY_CREDIT":
+            event["source"] = "Employer"
+        if kind == "REMITTANCE_IN":
+            event["source_country"] = "BD"
         event.update(changes)
         return event
 
@@ -202,7 +206,7 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_unknown_type_is_rejected_without_starting_gap(self):
         self.assertEqual(await post(self.event(99, "NOT_A_TYPE")), (400, {"error": "UNKNOWN_TYPE"}))
         self.assertFalse(self.state.pending)
-        self.assertIsNone(self.state.coordinator.timer)
+        self.assertIsNone(self.state.coordinator)
 
     async def test_concurrent_internal_transfers_credit_only_approved_payment(self):
         from sessions import Account

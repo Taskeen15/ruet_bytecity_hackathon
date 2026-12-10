@@ -10,8 +10,9 @@ from copy import deepcopy
 from dataclasses import dataclass
 
 from facts import evaluate_session_rules
-from ledger import process_event, validate_event
+from ledger import process_event
 from sessions import Session, same_payload
+from validation import validate_event
 
 
 @dataclass

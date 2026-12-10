@@ -38,7 +38,7 @@ class RuleOutcome:
 
 
 def validate_ledger_event(state: Session, event: dict) -> str | None:
-    """Validate fields needed for safe bookkeeping; full schemas come later."""
+    """Check bookkeeping preconditions; validation.py owns public schemas."""
     if event["type"] == "ANALYST_VERDICT":
         if event.get("ref_seq") is None or event.get("verdict") is None:
             return "MISSING_FIELD"
@@ -168,8 +168,8 @@ def apply_verdict(state: Session, event: dict) -> dict:
     return ack()
 
 
-def validate_event(state: Session, event: dict) -> str | None:
-    """Validate before buffering so a bad delivery never occupies its slot."""
+def validate_processing_fields(state: Session, event: dict) -> str | None:
+    """Defensive checks for direct ledger callers, independent of HTTP schemas."""
     supported = CREDITS | DEBITS | {"ANALYST_VERDICT", "RULES_UPDATE"} | OBSERVATIONS.keys()
     if event["type"] not in supported:
         return "UNKNOWN_TYPE"
@@ -194,7 +194,7 @@ def process_event(state: Session, event: dict, outcome: RuleOutcome | None = Non
         return deepcopy(state.responses[seq])
     if seq < state.next_seq:
         return 409, {"error": "STALE_SEQ"}
-    error = validate_event(state, event)
+    error = validate_processing_fields(state, event)
     if error:
         return 400, {"error": error}
     if seq != state.next_seq:

@@ -11,11 +11,15 @@ PRACTICE = Path(__file__).resolve().parents[1] / "Night_Watch_Night_0.json"
 
 
 async def post(event):
+    return await post_raw(json.dumps(event).encode())
+
+
+async def post_raw(body):
     """Exercise the ASGI endpoint without a network listener or extra dependency."""
     messages = []
 
     async def receive():
-        return {"type": "http.request", "body": json.dumps(event).encode(), "more_body": False}
+        return {"type": "http.request", "body": body, "more_body": False}
 
     async def send(message):
         messages.append(message)
@@ -111,7 +115,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         await post(self.start)
         event = deepcopy(self.start)
         event.update(type="SALARY_CREDIT", seq=2, account_id="A-113", amount=5000,
-                     customer={"id": "C-113"}, source="Employer")
+                     customer=deepcopy(json.loads(PRACTICE.read_text())["deliveries"][5]["event"]["customer"]), source="Employer")
         del event["config"]
         first = await post(event)
         self.assertEqual(first[0], 200)

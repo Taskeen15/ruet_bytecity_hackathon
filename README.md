@@ -22,9 +22,9 @@ Expected: HTTP 200 with `{"status":"ok"}`.
 
 ## Current progress
 
-Steps 1–7: HTTP skeleton, isolated session state, ledger bookkeeping, a
+Steps 1–8: HTTP skeleton, isolated session state, ledger bookkeeping, a
 structured rule evaluator, built-in/history facts, a local English compiler,
-and concurrent/out-of-order delivery coordination.
+concurrent/out-of-order delivery coordination, and full public request schemas.
 
 - `GET /health` returns the required health response.
 - `POST /decide` accepts JSON objects. Malformed JSON and non-object JSON return
@@ -50,8 +50,8 @@ and concurrent/out-of-order delivery coordination.
 - Processed ledger events are cached and replayed without changing money again.
   Changed payloads at a processed sequence return `PAYLOAD_MISMATCH`.
 - In-order logins, SIM swaps, device changes, password resets, beneficiary adds,
-  and session ends return ACK and enter history once. Basic required-field/type
-  checks run before recording these events; full profile/schema checks come later.
+  and session ends return ACK and enter history once. Full required-field/type
+  checks run before recording or buffering new events.
 - Successful in-order rule updates compile and replace the full live ruleset,
   preserving history and earlier answers. Compilation failure returns HTTP 422
   `COMPILATION_FAILED` and consumes the sequence. Failed updates keep the prior
@@ -64,8 +64,9 @@ and concurrent/out-of-order delivery coordination.
   pending payload returns `PAYLOAD_MISMATCH`. Invalid events never occupy slots.
 
 State currently lives in memory in one server process. Run one worker; restarting
-the server (including `--reload`) clears the nights. Full validation remains for
-Step 8. The service is not ready for grading yet.
+the server (including `--reload`) clears the nights. Practice/reliability review
+and deployment remain. The handwritten compiler's wording coverage also remains
+a limitation; passing the practice night does not establish hidden-test coverage.
 
 Run the session, ledger, facts, compiler, and delivery integration checks:
 
@@ -133,6 +134,48 @@ The tests cover Night 0's out-of-order wave, 30 reversed concurrent withdrawals,
 internal transfers, hourly hold capacity, missing runs with a real 1500 ms timer,
 stale arrivals, pending mismatches, invalid predecessor correction, rule updates
 ahead of queued payments, independent sessions, and cancelled requests.
+
+### Request validation
+
+`validation.py` defines the envelope and all 15 event schemas, including full
+customer profiles, counterparties, merchants, beneficiaries, configuration
+accounts, and ruleset metadata. It validates the public API before a new event
+can enter the pending queue. Low-level ledger checks remain defensive safeguards
+for internal callers and isolated ledger tests.
+
+| HTTP status | Error | Meaning |
+| --- | --- | --- |
+| 400 | MALFORMED_JSON | Invalid JSON, non-object root, or non-JSON NaN/Infinity constants |
+| 400 | MISSING_FIELD | A required field is absent or null |
+| 400 | INVALID_FIELD | Wrong type, enum, range, timestamp/date, or account ownership |
+| 400 | UNKNOWN_TYPE | An unrecognized event type |
+| 400 | UNKNOWN_SESSION | No start exists for the session |
+| 400 | UNKNOWN_ACCOUNT | Source account or INTERNAL recipient is absent from the night |
+| 409 | PAYLOAD_MISMATCH | A processed/pending sequence has a different payload |
+| 409 | STALE_SEQ | The sequence was skipped and cannot be filled later |
+| 422 | COMPILATION_FAILED | Valid rule input could not be compiled; consumes its turn |
+
+No type coercion is performed: `true`, `1`, `1.0`, and `"1"` are distinct inputs;
+only JSON integers meet integer fields. Amounts must be positive; balances and
+profile counters must be nonnegative. Large integers stay exact. Enums are case
+sensitive, while open strings such as names and password-reset methods are not
+restricted to examples from the PDF.
+
+Timestamps require whole seconds in `YYYY-MM-DDTHH:MM:SS+06:00` format with real
+calendar/time values. `received_at` cannot precede `ts`. First-seen dates require
+`YYYY-MM-DD`, can be null, and cannot be after the event's date. Its key is required.
+Memo is optional and nullable on TRANSFER/MFS_CASHOUT; an empty string is present.
+Unknown properties are ignored by validation, including fields belonging only to
+other event types. Configuration has unique accounts/customers and an increasing
+night interval. Money events must use their customer's account; INTERNAL
+transfers must name another configured account.
+
+Rejected 400 events change no ledger, history, cache, hold capacity, or sequence
+state, and never occupy pending slots. A corrected event may reuse that sequence.
+Validation tests remove/null every required example field, change its type, check
+all valid event types, and exercise invalid dates/enums/accounts, optional nulls,
+unknown properties, and malformed request bodies. Existing ordering and compiler
+tests verify the separate 409/422 behavior.
 
 ### English rule compiler
 
@@ -228,6 +271,6 @@ Examples (all named rules match and continue unless marked stop):
 
 This is our selected interpretation, not an additional rule stated in the PDFs.
 
-Next: Step 8, full request/schema validation and exact error responses.
+Next: Step 9, final practice/reliability checks; then Step 10, deployment/submission.
 
 The PDFs and practice JSON in this repository are the challenge references.
